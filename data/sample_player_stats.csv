@@ -1,0 +1,15 @@
+player_name,team,role,season,matches,minutes_played,goals,assists,shots,shots_on_target,key_passes,expected_goals,expected_assists,yellow_cards,red_cards,clean_sheets
+Lautaro Martinez,Inter,ATT,2024-2025,33,2760,24,5,112,51,37,21.6,4.8,4,0,0
+Lautaro Martinez,Inter,ATT,2025-2026,31,2550,20,6,105,48,34,19.7,5.0,5,0,0
+Rafael Leao,Milan,ATT,2024-2025,32,2505,12,10,85,34,59,11.8,8.7,3,0,0
+Rafael Leao,Milan,ATT,2025-2026,29,2280,11,9,79,32,61,10.9,8.3,2,0,0
+Teun Koopmeiners,Juventus,CEN,2024-2025,34,2890,10,7,74,28,66,9.4,7.1,7,0,12
+Teun Koopmeiners,Juventus,CEN,2025-2026,30,2480,8,6,63,23,57,7.8,6.2,6,0,10
+Federico Dimarco,Inter,DIF,2024-2025,30,2400,5,8,41,17,72,4.3,7.9,4,0,16
+Federico Dimarco,Inter,DIF,2025-2026,28,2210,4,7,38,14,69,3.9,7.4,5,0,15
+Michele Di Gregorio,Juventus,POR,2024-2025,35,3150,0,0,1,0,7,0.0,0.1,2,0,18
+Michele Di Gregorio,Juventus,POR,2025-2026,32,2880,0,0,1,0,6,0.0,0.1,1,0,16
+Riccardo Orsolini,Bologna,ATT,2024-2025,31,2460,14,6,88,36,44,13.1,5.2,4,0,0
+Riccardo Orsolini,Bologna,ATT,2025-2026,30,2380,13,5,86,35,40,12.4,4.9,5,0,0
+Alberto Gudmundsson,Fiorentina,ATT,2024-2025,27,2100,11,4,65,29,35,10.1,4.0,6,0,0
+Alberto Gudmundsson,Fiorentina,ATT,2025-2026,25,1930,10,5,60,27,33,9.5,4.6,5,0,0

@@ -1,0 +1,2 @@
+"""Fantacalcio player analysis toolkit."""
+
