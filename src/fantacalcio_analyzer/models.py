@@ -43,6 +43,7 @@ class PlayerSummary:
     total_matches: int
     total_minutes: int
     availability_index: float
+    teams_by_season: dict[str, str]
     goals_per_90: float
     assists_per_90: float
     goal_contributions_per_90: float

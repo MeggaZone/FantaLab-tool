@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
+import threading
+import time
 
 from .analyzer import (
     DISPLAY_METRICS,
@@ -36,16 +38,24 @@ class FantacalcioApp(tk.Tk):
 
         self.default_csv = Path(default_csv)
         self.current_csv = self.default_csv
+        self.raw_data: list[PlayerSeasonStats] = []
         self.all_summaries: list[PlayerSummary] = []
         self.filtered_summaries: list[PlayerSummary] = []
         self.selected_player: PlayerSummary | None = None
 
         self.role_var = tk.StringVar(value="Tutti")
         self.team_var = tk.StringVar(value="Tutte")
+        self.season_var = tk.StringVar(value="Tutto lo storico")
         self.metric_var = tk.StringVar(value="overall_rating")
         self.player_var = tk.StringVar()
         self.min_minutes_var = tk.IntVar(value=0)  # Disattivato di default
         self.top_n_var = tk.IntVar(value=100)  # Mostra più giocatori di default
+        
+        # Per ottimizzazione ricerca
+        self.search_debounce_timer: threading.Timer | None = None
+        self.search_debounce_delay = 300  # ms
+        self.last_season_processed = None
+        self.all_ceduti_cache: set[str] = set()
         self.status_var = tk.StringVar(value="Caricamento dati...")
 
         self._setup_style()
@@ -55,83 +65,222 @@ class FantacalcioApp(tk.Tk):
     def _setup_style(self) -> None:
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure("Root.TFrame", background="#f5f1e8")
-        style.configure("Panel.TFrame", background="#fffaf1")
-        style.configure("Card.TLabelframe", background="#fffaf1", borderwidth=1)
-        style.configure("Card.TLabelframe.Label", background="#fffaf1", foreground="#243119", font=("Segoe UI Semibold", 11))
-        style.configure("App.TLabel", background="#fffaf1", foreground="#1e2930", font=("Segoe UI", 10))
-        style.configure("Heading.TLabel", background="#f5f1e8", foreground="#1a2a16", font=("Segoe UI Semibold", 20))
-        style.configure("Status.TLabel", background="#f5f1e8", foreground="#455449", font=("Segoe UI", 9))
-        style.configure("Accent.TButton", font=("Segoe UI Semibold", 10))
-        style.configure("Treeview.Heading", font=("Segoe UI Semibold", 10))
-        style.configure("Treeview", rowheight=26, font=("Segoe UI", 9))
+        
+        # Tema moderno completamente ridisegnato - Dark mode ispirato
+        style.configure("Root.TFrame", background="#1a1a1a")
+        style.configure("Header.TFrame", background="#2d3748", relief="flat")
+        style.configure("Panel.TFrame", background="#ffffff", relief="flat", borderwidth=0)
+        style.configure("Card.TLabelframe", background="#f8fafc", borderwidth=2, relief="solid")
+        style.configure("Card.TLabelframe.Label", background="#f8fafc", foreground="#1e293b", font=("Segoe UI Semibold", 14))
+        
+        # Testi moderni con gerarchia chiara
+        style.configure("Title.TLabel", background="#2d3748", foreground="#ffffff", font=("Segoe UI Semibold", 28))
+        style.configure("Subtitle.TLabel", background="#2d3748", foreground="#cbd5e0", font=("Segoe UI", 12))
+        style.configure("App.TLabel", background="#ffffff", foreground="#374151", font=("Segoe UI Semibold", 11))
+        style.configure("Status.TLabel", background="#1a1a1a", foreground="#9ca3af", font=("Segoe UI", 10))
+        
+        # Bottoni moderni con design flat
+        style.configure("Primary.TButton", 
+                       font=("Segoe UI Semibold", 11), 
+                       background="#3b82f6", 
+                       foreground="white",
+                       borderwidth=0,
+                       relief="flat",
+                       padding=(16, 8))
+        style.map("Primary.TButton",
+                 background=[("active", "#2563eb"), ("pressed", "#1d4ed8")])
+        
+        style.configure("Secondary.TButton", 
+                       font=("Segoe UI", 10), 
+                       background="#6b7280", 
+                       foreground="white",
+                       borderwidth=0,
+                       relief="flat",
+                       padding=(12, 6))
+        style.map("Secondary.TButton",
+                 background=[("active", "#4b5563"), ("pressed", "#374151")])
+        
+        style.configure("Danger.TButton", 
+                       font=("Segoe UI", 10), 
+                       background="#ef4444", 
+                       foreground="white",
+                       borderwidth=0,
+                       relief="flat",
+                       padding=(12, 6))
+        style.map("Danger.TButton",
+                 background=[("active", "#dc2626"), ("pressed", "#b91c1c")])
+        
+        # Controlli moderni
+        style.configure("TCombobox", 
+                       font=("Segoe UI", 10),
+                       fieldbackground="#ffffff",
+                       borderwidth=2,
+                       relief="solid",
+                       padding=(10, 6))
+        
+        style.configure("TEntry", 
+                       font=("Segoe UI", 10),
+                       fieldbackground="#ffffff",
+                       borderwidth=2,
+                       relief="solid",
+                       padding=(10, 6))
+        
+        style.configure("TSpinbox", 
+                       font=("Segoe UI", 10),
+                       fieldbackground="#ffffff",
+                       borderwidth=2,
+                       relief="solid",
+                       padding=(10, 6))
+        
+        # Treeview moderna con design a righe alternate
+        style.configure("Treeview.Heading", 
+                       font=("Segoe UI Semibold", 11),
+                       background="#e5e7eb",
+                       foreground="#111827",
+                       borderwidth=0,
+                       relief="flat",
+                       padding=(8, 6))
+        style.configure("Treeview", 
+                       rowheight=32, 
+                       font=("Segoe UI", 10),
+                       background="#ffffff",
+                       fieldbackground="#ffffff",
+                       borderwidth=0)
+        style.map("Treeview",
+                 background=[("selected", "#dbeafe")],
+                 foreground=[("selected", "#1e40af")])
+        
+        # Separatori e bordi
+        style.configure("TSeparator", background="#d1d5db")
+        
+        # Frame per sezioni
+        style.configure("Section.TLabelframe", 
+                       background="#f9fafb",
+                       borderwidth=1,
+                       relief="solid")
+        style.configure("Section.TLabelframe.Label",
+                       background="#f9fafb",
+                       foreground="#374151",
+                       font=("Segoe UI Semibold", 13))
 
     def _build_layout(self) -> None:
-        root = ttk.Frame(self, style="Root.TFrame", padding=14)
+        # Root container con sfondo scuro
+        root = ttk.Frame(self, style="Root.TFrame", padding=0)
         root.pack(fill="both", expand=True)
 
-        header = ttk.Frame(root, style="Root.TFrame")
-        header.pack(fill="x", pady=(0, 10))
-        ttk.Label(header, text="Fantacalcio Draft Assistant", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(
-            header,
-            text="Classifiche, filtri avanzati e lettura grafica delle statistiche dei giocatori.",
-            style="Status.TLabel",
-        ).pack(anchor="w", pady=(2, 0))
+        # Header scuro moderno
+        header = ttk.Frame(root, style="Header.TFrame", padding=(24, 20))
+        header.pack(fill="x", pady=(0, 0))
 
-        controls = ttk.Frame(root, style="Panel.TFrame", padding=12)
-        controls.pack(fill="x", pady=(0, 10))
-        for index in range(6):
-            controls.columnconfigure(index, weight=1)
+        # Titolo principale prominente
+        title_frame = ttk.Frame(header, style="Header.TFrame")
+        title_frame.pack(anchor="w")
+        ttk.Label(title_frame, text="⚽", style="Title.TLabel").pack(side="left", padx=(0, 12))
+        ttk.Label(title_frame, text="Fantacalcio Draft Assistant", style="Title.TLabel").pack(side="left")
+        
+        # Sottotitolo
+        ttk.Label(header, text="Analizza, confronta e seleziona i migliori giocatori per il tuo draft", 
+                 style="Subtitle.TLabel").pack(anchor="w", pady=(8, 0))
 
-        ttk.Button(controls, text="Apri CSV", command=self.choose_csv, style="Accent.TButton").grid(row=0, column=0, sticky="ew", padx=4, pady=4)
-        ttk.Button(controls, text="Verifica Errori Sistema", command=self.show_role_errors).grid(row=0, column=1, sticky="ew", padx=4, pady=4)
-        ttk.Button(controls, text="Reset Filtri", command=self.reset_filters).grid(row=0, column=2, sticky="ew", padx=4, pady=4)
+        # Barra di stato
+        self.status_var = tk.StringVar()
+        status_frame = ttk.Frame(header, style="Header.TFrame")
+        status_frame.pack(fill="x", pady=(16, 0))
+        ttk.Label(status_frame, textvariable=self.status_var, style="Status.TLabel").pack(anchor="w")
 
-        ttk.Label(controls, text="Ruolo", style="App.TLabel").grid(row=1, column=0, sticky="w", padx=4, pady=(10, 2))
-        self.role_combo = ttk.Combobox(controls, textvariable=self.role_var, state="readonly")
-        self.role_combo.grid(row=2, column=0, sticky="ew", padx=4)
-        self.role_combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh_view())
+        # Contenitore principale con padding
+        main_container = ttk.Frame(root, style="Root.TFrame", padding=(20, 16))
+        main_container.pack(fill="both", expand=True)
 
-        ttk.Label(controls, text="Squadra", style="App.TLabel").grid(row=1, column=1, sticky="w", padx=4, pady=(10, 2))
-        self.team_combo = ttk.Combobox(controls, textvariable=self.team_var, state="readonly")
-        self.team_combo.grid(row=2, column=1, sticky="ew", padx=4)
-        self.team_combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh_view())
+        # Barra degli strumenti organizzata in sezioni
+        self._build_toolbar(main_container)
 
-        ttk.Label(controls, text="Statistica principale", style="App.TLabel").grid(row=1, column=2, sticky="w", padx=4, pady=(10, 2))
-        metric_values = [f"{STAT_LABELS[key]} ({key})" for key in DISPLAY_METRICS]
-        self.metric_combo = ttk.Combobox(controls, values=metric_values, state="readonly")
-        self.metric_combo.current(0)
-        self.metric_combo.grid(row=2, column=2, sticky="ew", padx=4)
-        self.metric_combo.bind("<<ComboboxSelected>>", self._on_metric_changed)
+        # Separatore
+        ttk.Separator(main_container, orient="horizontal").pack(fill="x", pady=(20, 20))
 
-        ttk.Label(controls, text="Cerca giocatore", style="App.TLabel").grid(row=1, column=3, sticky="w", padx=4, pady=(10, 2))
-        search_entry = ttk.Entry(controls, textvariable=self.player_var)
-        search_entry.grid(row=2, column=3, sticky="ew", padx=4)
-        search_entry.bind("<KeyRelease>", lambda _event: self.refresh_view())
-
-        ttk.Label(controls, text="Minuti minimi", style="App.TLabel").grid(row=1, column=4, sticky="w", padx=4, pady=(10, 2))
-        self.minutes_spin = ttk.Spinbox(controls, from_=0, to=5000, increment=90, textvariable=self.min_minutes_var, width=10)
-        self.minutes_spin.grid(row=2, column=4, sticky="ew", padx=4)
-        self.minutes_spin.bind("<KeyRelease>", lambda _event: self.refresh_view())
-        self.minutes_spin.bind("<FocusOut>", lambda _event: self.refresh_view())
-
-        ttk.Label(controls, text="Top da mostrare", style="App.TLabel").grid(row=1, column=5, sticky="w", padx=4, pady=(10, 2))
-        self.top_spin = ttk.Spinbox(controls, from_=5, to=500, increment=1, textvariable=self.top_n_var, width=10)
-        self.top_spin.grid(row=2, column=5, sticky="ew", padx=4)
-        self.top_spin.bind("<KeyRelease>", lambda _event: self.refresh_view())
-        self.top_spin.bind("<FocusOut>", lambda _event: self.refresh_view())
-
-        content = ttk.Panedwindow(root, orient="horizontal")
+        # Area contenuto principale
+        content = ttk.Panedwindow(main_container, orient="horizontal")
         content.pack(fill="both", expand=True)
 
-        left_panel = ttk.Frame(content, style="Panel.TFrame", padding=10)
-        right_panel = ttk.Frame(content, style="Panel.TFrame", padding=10)
+        # Pannello sinistro - Tabella giocatori
+        left_panel = ttk.LabelFrame(content, text=" 📊 Classifica Giocatori ", style="Card.TLabelframe", padding=16)
+        self._build_player_table(left_panel)
+
+        # Pannello destro - Dettagli giocatore
+        right_panel = ttk.LabelFrame(content, text=" 👤 Dettagli Giocatore ", style="Card.TLabelframe", padding=16)
+        self._build_player_details(right_panel)
+
         content.add(left_panel, weight=3)
         content.add(right_panel, weight=1)
 
-        table_frame = ttk.LabelFrame(left_panel, text="Classifica Giocatori", style="Card.TLabelframe", padding=8)
+    def _build_toolbar(self, parent) -> None:
+        """Costruisce la barra degli strumenti organizzata in sezioni"""
+        toolbar = ttk.Frame(parent, style="Panel.TFrame")
+        toolbar.pack(fill="x", pady=(0, 0))
+
+        # Sezione Azioni Principali
+        actions_frame = ttk.LabelFrame(toolbar, text=" 🔧 Azioni ", style="Section.TLabelframe", padding=(12, 8))
+        actions_frame.pack(side="left", padx=(0, 16), pady=8)
+        
+        ttk.Button(actions_frame, text="📂 Apri Dati", command=self.choose_csv, style="Primary.TButton").pack(side="left", padx=(0, 8))
+        ttk.Button(actions_frame, text="🔍 Verifica Errori", command=self.show_role_errors, style="Secondary.TButton").pack(side="left", padx=(0, 8))
+        ttk.Button(actions_frame, text="🔄 Reset Filtri", command=self.reset_filters, style="Danger.TButton").pack(side="left")
+
+        # Sezione Filtri Base
+        filters_frame = ttk.LabelFrame(toolbar, text=" 🎯 Filtri Base ", style="Section.TLabelframe", padding=(12, 8))
+        filters_frame.pack(side="left", padx=(0, 16), pady=8)
+        
+        # Riga 1: Stagione, Ruolo, Squadra
+        ttk.Label(filters_frame, text="Stagione", style="App.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 4))
+        self.season_combo = ttk.Combobox(filters_frame, textvariable=self.season_var, state="readonly", width=12)
+        self.season_combo.grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        self.season_combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh_view())
+
+        ttk.Label(filters_frame, text="Ruolo", style="App.TLabel").grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(0, 4))
+        self.role_combo = ttk.Combobox(filters_frame, textvariable=self.role_var, state="readonly", width=8)
+        self.role_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+        self.role_combo.bind("<<ComboboxSelected>>", lambda _event: self._update_search_results())
+
+        ttk.Label(filters_frame, text="Squadra", style="App.TLabel").grid(row=0, column=2, sticky="w", padx=0, pady=(0, 4))
+        self.team_combo = ttk.Combobox(filters_frame, textvariable=self.team_var, state="readonly", width=12)
+        self.team_combo.grid(row=1, column=2, sticky="ew")
+        self.team_combo.bind("<<ComboboxSelected>>", lambda _event: self._update_search_results())
+
+        # Sezione Ordinamento e Ricerca
+        search_frame = ttk.LabelFrame(toolbar, text=" 🔎 Ricerca & Ordinamento ", style="Section.TLabelframe", padding=(12, 8))
+        search_frame.pack(side="left", padx=(0, 16), pady=8)
+        
+        # Riga 1: Statistica principale, Cerca giocatore
+        ttk.Label(search_frame, text="Ordina per", style="App.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 4))
+        metric_values = [f"{STAT_LABELS[key]} ({key})" for key in DISPLAY_METRICS]
+        self.metric_combo = ttk.Combobox(search_frame, values=metric_values, state="readonly", width=16)
+        self.metric_combo.current(0)
+        self.metric_combo.grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        self.metric_combo.bind("<<ComboboxSelected>>", self._on_metric_changed)
+
+        ttk.Label(search_frame, text="Cerca giocatore", style="App.TLabel").grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(0, 4))
+        search_entry = ttk.Entry(search_frame, textvariable=self.player_var, width=16)
+        search_entry.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+        search_entry.bind("<KeyRelease>", lambda _event: self._debounced_search())
+
+        # Riga 2: Minuti minimi, Top da mostrare
+        ttk.Label(search_frame, text="Minuti minimi", style="App.TLabel").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(8, 4))
+        self.minutes_spin = ttk.Spinbox(search_frame, from_=0, to=5000, increment=90, textvariable=self.min_minutes_var, width=8)
+        self.minutes_spin.grid(row=3, column=0, sticky="ew", padx=(0, 8))
+        self.minutes_spin.bind("<KeyRelease>", lambda _event: self._update_search_results())
+        self.minutes_spin.bind("<FocusOut>", lambda _event: self._update_search_results())
+
+        ttk.Label(search_frame, text="Top da mostrare", style="App.TLabel").grid(row=2, column=1, sticky="w", padx=0, pady=(8, 4))
+        self.top_spin = ttk.Spinbox(search_frame, from_=5, to=500, increment=1, textvariable=self.top_n_var, width=8)
+        self.top_spin.grid(row=3, column=1, sticky="ew")
+        self.top_spin.bind("<KeyRelease>", lambda _event: self._update_search_results())
+        self.top_spin.bind("<FocusOut>", lambda _event: self._update_search_results())
+
+    def _build_player_table(self, parent) -> None:
+        """Costruisce la tabella dei giocatori"""
+        table_frame = ttk.Frame(parent, style="Panel.TFrame")
         table_frame.pack(fill="both", expand=True)
+        
         self.tree = ttk.Treeview(
             table_frame,
             columns=("rank", "player", "team", "role", "minutes", "rating", "metric", "label"),
@@ -146,28 +295,34 @@ class FantacalcioApp(tk.Tk):
         self.tree.heading("rating", text="Rating", anchor="center")
         self.tree.heading("metric", text="Metrica", anchor="center")
         self.tree.heading("label", text="Etichetta", anchor="center")
-        self.tree.column("rank", width=40, anchor="center")
-        self.tree.column("player", width=200, anchor="w")
+        
+        self.tree.column("rank", width=50, anchor="center")
+        self.tree.column("player", width=150, anchor="w")
         self.tree.column("team", width=120, anchor="w")
         self.tree.column("role", width=60, anchor="center")
         self.tree.column("minutes", width=80, anchor="center")
-        self.tree.column("rating", width=80, anchor="center")
+        self.tree.column("rating", width=70, anchor="center")
         self.tree.column("metric", width=100, anchor="center")
-        self.tree.column("label", width=100, anchor="center")
-        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.column("label", width=120, anchor="center")
+        
         scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
-        scrollbar.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=scrollbar.set)
+        
+        self.tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        
         self.tree.bind("<<TreeviewSelect>>", self._on_player_selected)
 
-        detail_frame = ttk.LabelFrame(right_panel, text="Dettagli Giocatore", style="Card.TLabelframe", padding=8)
-        detail_frame.pack(fill="both", expand=True)
-        self.detail_text = tk.Text(detail_frame, wrap="word", height=25, state="disabled", font=("Segoe UI", 9))
-        self.detail_text.pack(fill="both", expand=True)
+    def _build_player_details(self, parent) -> None:
+        """Costruisce il pannello dei dettagli del giocatore"""
+        self.details_text = tk.Text(parent, wrap="word", state="disabled",
+                                   font=("Segoe UI", 10), bg="#f8fafc", fg="#374151",
+                                   padx=8, pady=8, relief="flat", borderwidth=0)
+        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=self.details_text.yview)
+        self.details_text.configure(yscrollcommand=scrollbar.set)
 
-        footer = ttk.Frame(root, style="Root.TFrame")
-        footer.pack(fill="x", pady=(8, 0))
-        ttk.Label(footer, textvariable=self.status_var, style="Status.TLabel").pack(anchor="w")
+        self.details_text.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
 
     def choose_csv(self) -> None:
         selected_file = filedialog.askopenfilename(
@@ -181,23 +336,28 @@ class FantacalcioApp(tk.Tk):
 
     def load_dataset(self, csv_path: str | Path) -> None:
         try:
-            self.current_csv = Path(csv_path)
-            raw_data = load_stats(self.current_csv)
-            self.all_summaries = summarize_players(raw_data, min_minutes=0)
-            
-            fantalab_path = self.current_csv.parent / "Quotazioni_Fantacalcio_Stagione_2025_26.xlsx"
-            if fantalab_path.exists():
-                fantalab_records = load_fantalab_roles(fantalab_path)
-                ceduti_names = load_fantalab_ceduti(fantalab_path)
-                self.all_summaries = enrich_with_fantalab(self.all_summaries, fantalab_records, ceduti_names)
+            # Risolvi il percorso in modo assoluto
+            csv_path = Path(csv_path).resolve()
+            self.current_csv = csv_path
+            # Carica tutti i file Excel nella cartella data
+            data_dir = self.current_csv.parent
+            excel_files = sorted(list(data_dir.glob("SerieA_*.xlsx")) + list(data_dir.glob("SerieA_*.xls")))
+            if not excel_files:
+                excel_files = [self.current_csv]
+            self.raw_data = load_stats(excel_files)
+            # Reset cache quando si caricano nuovi dati
+            self.all_ceduti_cache.clear()
+            self.last_season_processed = None
+            # Non applicare Fantalab qui, lo facciamo in refresh_view per stagione
         except Exception as exc:
             messagebox.showerror("Errore caricamento", f"Impossibile caricare il CSV:\n{exc}")
             return
 
-        roles = ["Tutti", *get_roles(self.all_summaries)]
-        teams = ["Tutte", *get_teams(self.all_summaries)]
-        self.role_combo["values"] = roles
-        self.team_combo["values"] = teams
+        from .analyzer import get_seasons
+        seasons = ["Tutto lo storico", *get_seasons(self.raw_data)]
+        self.season_combo["values"] = seasons
+        self.role_combo["values"] = ["Tutti"]
+        self.team_combo["values"] = ["Tutte"]
         self.role_var.set("Tutti")
         self.team_var.set("Tutte")
         self.player_var.set("")
@@ -206,15 +366,22 @@ class FantacalcioApp(tk.Tk):
         self.status_var.set(f"Dataset caricato: {self.current_csv}")
         self.refresh_view()
 
-    def refresh_view(self) -> None:
+    def _debounced_search(self) -> None:
+        """Debounced search per evitare chiamate troppo frequenti"""
+        if self.search_debounce_timer:
+            self.search_debounce_timer.cancel()
+        self.search_debounce_timer = threading.Timer(self.search_debounce_delay / 1000, self._update_search_results)
+        self.search_debounce_timer.start()
+
+    def _update_search_results(self) -> None:
+        """Aggiorna solo i risultati di ricerca senza ricalcolare tutto"""
         if not self.all_summaries:
             return
-
+            
         role = "" if self.role_var.get() == "Tutti" else self.role_var.get()
         team = "" if self.team_var.get() == "Tutte" else self.team_var.get()
         metric = self.metric_var.get()
         
-        # Leggi direttamente dagli Spinbox per forzare l'aggiornamento
         try:
             min_minutes = self._safe_int(self.minutes_spin.get(), default=0)
             top_n = max(1, self._safe_int(self.top_spin.get(), default=12))
@@ -230,16 +397,76 @@ class FantacalcioApp(tk.Tk):
             min_minutes=min_minutes,
         )
         self.filtered_summaries = sort_summaries(filtered, metric)
-
         self._populate_table(metric, top_n)
-        self._ensure_selected_player()
-        self._render_detail()
-
+        
+        # Aggiorna status bar
         self.status_var.set(
             f"{len(self.filtered_summaries)} giocatori trovati | ordinamento: {STAT_LABELS.get(metric, metric)} | file: {self.current_csv.name}"
         )
+        
+        self._ensure_selected_player()
+        self._render_detail()
+
+    def refresh_view(self) -> None:
+        """Ricarica tutto quando cambia stagione o dati"""
+        if not self.raw_data:
+            return
+
+        season = self.season_var.get()
+        
+        # Ricalcola solo se è cambiata la stagione
+        if season != self.last_season_processed:
+            self._recalculate_summaries(season)
+            self.last_season_processed = season
+        
+        # Aggiorna la vista con i filtri correnti
+        self._update_search_results()
+
+    def _recalculate_summaries(self, season: str) -> None:
+        """Ricalcola summaries, ceduti e Fantalab solo quando necessario"""
+        seasons_filter = None if season == "Tutto lo storico" else {season}
+        self.all_summaries = summarize_players(self.raw_data, min_minutes=0, seasons_filter=seasons_filter)
+        
+        data_dir = self.current_csv.parent
+        
+        # Carica ceduti da TUTTI i file Fantalab disponibili (esclusione globale) - cache per performance
+        if not self.all_ceduti_cache:
+            for fantalab_file in sorted(data_dir.glob("Quotazioni_Fantacalcio_Stagione_*.xlsx")):
+                ceduti_year = load_fantalab_ceduti(fantalab_file)
+                self.all_ceduti_cache.update(ceduti_year)
+        
+        # SEMPRE filtra i ceduti globalmente, indipendentemente dalla stagione
+        if self.all_ceduti_cache:
+            self.all_summaries = [
+                s for s in self.all_summaries
+                if not self._is_player_ceduto(s.player_name, self.all_ceduti_cache)
+            ]
+        
+        # Applica Fantalab per la stagione selezionata (arricchimento dati)
+        if season == "Tutto lo storico":
+            fantalab_path = data_dir / "Quotazioni_Fantacalcio_Stagione_2025_26.xlsx"
+        else:
+            year_start = season.split('-')[0]
+            fantalab_path = data_dir / f"Quotazioni_Fantacalcio_Stagione_{year_start}_{year_start[2:]}{int(year_start[2:])+1}.xlsx"
+        
+        if fantalab_path.exists():
+            fantalab_records = load_fantalab_roles(fantalab_path)
+            # Non filtrare ceduti qui, già fatto globalmente
+            self.all_summaries = enrich_with_fantalab(self.all_summaries, fantalab_records, None, filter_ceduti=False)
+        
+        # Aggiorna combo ruoli e squadre dopo Fantalab
+        roles = ["Tutti", *get_roles(self.all_summaries)]
+        teams = ["Tutte", *get_teams(self.all_summaries)]
+        self.role_combo["values"] = roles
+        self.team_combo["values"] = teams
 
     def reset_filters(self) -> None:
+        # Cancella eventuali timer di ricerca in corso
+        if self.search_debounce_timer:
+            self.search_debounce_timer.cancel()
+            self.search_debounce_timer = None
+            
+        self.season_var.set("Tutto lo storico")
         self.role_var.set("Tutti")
         self.team_var.set("Tutte")
         self.metric_var.set("overall_rating")
@@ -361,6 +588,24 @@ class FantacalcioApp(tk.Tk):
                 ),
             )
 
+    def _is_player_ceduto(self, player_name: str, ceduti_names: set[str]) -> bool:
+        """Verifica se un giocatore è in lista ceduti (per nome completo o cognome)"""
+        from .analyzer import normalize_player_name
+        
+        # Check nome completo
+        normalized = normalize_player_name(player_name)
+        if normalized in ceduti_names:
+            return True
+        
+        # Check cognome (ultimo token)
+        parts = player_name.split()
+        if len(parts) > 1:
+            surname = normalize_player_name(parts[-1])
+            if surname in ceduti_names:
+                return True
+        
+        return False
+
     def _ensure_selected_player(self) -> None:
         available_keys = {self._player_key(summary) for summary in self.filtered_summaries}
         if self.selected_player and self._player_key(self.selected_player) in available_keys:
@@ -377,11 +622,11 @@ class FantacalcioApp(tk.Tk):
             self.tree.focus(key)
 
     def _render_detail(self) -> None:
-        self.detail_text.configure(state="normal")
-        self.detail_text.delete("1.0", "end")
+        self.details_text.configure(state="normal")
+        self.details_text.delete("1.0", "end")
         if not self.selected_player:
-            self.detail_text.insert("1.0", "Nessun giocatore disponibile con i filtri selezionati.")
-            self.detail_text.configure(state="disabled")
+            self.details_text.insert("1.0", "Nessun giocatore disponibile con i filtri selezionati.")
+            self.details_text.configure(state="disabled")
             return
 
         quick_lines = [f"{label}: {value}" for label, value in build_quick_profile(self.selected_player)]
@@ -389,17 +634,17 @@ class FantacalcioApp(tk.Tk):
         description = build_player_description(self.selected_player)
 
         sections = [
-            "Sintesi Rapida",
+            "📊 Sintesi Rapida",
             "\n".join(quick_lines),
             "",
-            "Descrizione per l'Asta",
+            "🎯 Descrizione per l'Asta",
             description,
             "",
-            "Dettaglio Statistiche",
+            "📈 Dettaglio Statistiche",
             "\n".join(profile_lines),
         ]
-        self.detail_text.insert("1.0", "\n".join(sections))
-        self.detail_text.configure(state="disabled")
+        self.details_text.insert("1.0", "\n".join(sections))
+        self.details_text.configure(state="disabled")
 
     
     def _on_player_selected(self, _event: object) -> None:

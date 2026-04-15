@@ -8,7 +8,9 @@ from src.fantacalcio_analyzer.gui import run_app
 
 
 def main() -> None:
-    default_csv = Path("data") / "SerieA_2025-2026.xlsx"
+    # Usa il percorso assoluto dello script per trovare la cartella data
+    script_dir = Path(__file__).parent
+    default_csv = script_dir / "data" / "SerieA_2025-2026.xlsx"
     if len(sys.argv) > 1:
         cli_main()
         return

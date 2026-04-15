@@ -112,14 +112,20 @@ def _safe_per_90(value: float, minutes_played: int) -> float:
     return value * MINUTES_PER_MATCH / minutes_played
 
 
-def load_stats(path: str | Path) -> list[PlayerSeasonStats]:
-    source_path = Path(path)
-    suffix = source_path.suffix.lower()
-    if suffix == ".csv":
-        return _load_stats_from_csv(source_path)
-    if suffix in {".xlsx", ".xlsm", ".xls"}:
-        return _load_stats_from_excel(source_path)
-    raise ValueError(f"Formato file non supportato: {source_path.suffix}")
+def load_stats(paths: str | Path | list[str | Path]) -> list[PlayerSeasonStats]:
+    if isinstance(paths, (str, Path)):
+        paths = [paths]
+    all_records = []
+    for path in paths:
+        source_path = Path(path)
+        suffix = source_path.suffix.lower()
+        if suffix == ".csv":
+            all_records.extend(_load_stats_from_csv(source_path))
+        elif suffix in {".xlsx", ".xlsm", ".xls"}:
+            all_records.extend(_load_stats_from_excel(source_path))
+        else:
+            raise ValueError(f"Formato file non supportato: {source_path.suffix}")
+    return all_records
 
 
 def _load_stats_from_csv(csv_path: str | Path) -> list[PlayerSeasonStats]:
@@ -241,13 +247,21 @@ def _clean_fbref_sheet(dataframe: pd.DataFrame) -> pd.DataFrame:
 def summarize_players(
     seasons: Iterable[PlayerSeasonStats],
     min_minutes: int = 0,
+    seasons_filter: set[str] | None = None,
 ) -> list[PlayerSummary]:
+    if seasons_filter:
+        seasons = [s for s in seasons if s.season in seasons_filter]
     grouped: dict[str, list[PlayerSeasonStats]] = defaultdict(list)
     for season in seasons:
         grouped[season.player_name].append(season)
 
     summaries: list[PlayerSummary] = []
     for player_name, entries in grouped.items():
+        teams_by_season = defaultdict(set)
+        for entry in entries:
+            teams_by_season[entry.season].add(entry.team)
+        teams_by_season = {season: " / ".join(sorted(teams)) for season, teams in teams_by_season.items()}
+        
         teams = sorted({entry.team for entry in entries})
         fbref_roles = [normalize_role(entry.role) for entry in entries]
         fbref_role = max(set(fbref_roles), key=fbref_roles.count)
@@ -329,6 +343,7 @@ def summarize_players(
                 total_matches=total_matches,
                 total_minutes=total_minutes,
                 availability_index=availability_index,
+                teams_by_season=teams_by_season,
                 goals_per_90=goals_per_90,
                 assists_per_90=assists_per_90,
                 goal_contributions_per_90=goal_contributions_per_90,
@@ -419,9 +434,10 @@ def _map_fbref_position(position: object) -> str:
 
 def _extract_season_from_filename(path: str | Path) -> str:
     stem = Path(path).stem
-    for token in stem.replace("_", "-").split("-"):
-        if token.isdigit() and len(token) == 4:
-            return stem.replace("_", "-")
+    parts = stem.replace("_", "-").split("-")
+    years = [p for p in parts if p.isdigit() and len(p) == 4]
+    if len(years) >= 2:
+        return f"{years[0]}-{years[1]}"
     return stem
 
 
@@ -501,7 +517,8 @@ def load_fantalab_roles(path: str | Path) -> list[dict[str, object]]:
 
 
 def load_fantalab_ceduti(path: str | Path) -> set[str]:
-    """Carica l'elenco dei giocatori ceduti dal foglio 'Ceduti'"""
+    """Carica l'elenco dei giocatori ceduti dal foglio 'Ceduti'
+    Ritorna sia i cognomi normalizzati che i nomi completi normalizzati"""
     try:
         dataframe = pd.read_excel(path, sheet_name="Ceduti", header=1)
         dataframe = dataframe.loc[dataframe["Nome"].notna()].copy()
@@ -509,7 +526,13 @@ def load_fantalab_ceduti(path: str | Path) -> set[str]:
         for row in dataframe.to_dict(orient="records"):
             name = _clean_text(row.get("Nome"))
             if name:
+                # Aggiungi il nome normalizzato completo
                 ceduti_names.add(normalize_player_name(name))
+                # Aggiungi il cognome normalizzato (ultimo token)
+                parts = name.split()
+                if len(parts) > 1:
+                    surname = normalize_player_name(parts[-1])
+                    ceduti_names.add(surname)
         return ceduti_names
     except Exception:
         return set()
@@ -519,16 +542,25 @@ def enrich_with_fantalab(
     summaries: Iterable[PlayerSummary],
     fantalab_records: Iterable[dict[str, object]],
     ceduti_names: set[str] | None = None,
+    filter_ceduti: bool = True,
 ) -> list[PlayerSummary]:
     records = list(fantalab_records)
     ceduti_set = ceduti_names or set()
     enriched: list[PlayerSummary] = []
     
     for summary in summaries:
-        # Filtra giocatori ceduti
-        summary_normalized = normalize_player_name(summary.player_name)
-        if summary_normalized in ceduti_set:
-            continue  # Salta i giocatori ceduti
+        # Filtra giocatori ceduti solo se richiesto
+        if filter_ceduti:
+            summary_normalized = normalize_player_name(summary.player_name)
+            # Check nome completo
+            if summary_normalized in ceduti_set:
+                continue
+            # Check cognome (ultimo token del nome)
+            name_parts = summary.player_name.split()
+            if len(name_parts) > 1:
+                surname_normalized = normalize_player_name(name_parts[-1])
+                if surname_normalized in ceduti_set:
+                    continue
         
         match = _match_fantalab_record(summary, records)
         if match:
@@ -814,6 +846,10 @@ def get_teams(summaries: Iterable[PlayerSummary]) -> list[str]:
 
 def get_roles(summaries: Iterable[PlayerSummary]) -> list[str]:
     return sorted({summary.role for summary in summaries})
+
+
+def get_seasons(seasons: Iterable[PlayerSeasonStats]) -> list[str]:
+    return sorted({season.season for season in seasons})
 
 
 def metric_value(summary: PlayerSummary, metric: str) -> float:
@@ -1173,6 +1209,14 @@ def build_player_profile(summary: PlayerSummary) -> list[tuple[str, str]]:
         ("Valutazione generale", f"{summary.overall_rating:.1f}/100 ({summary.rating_label})"),
         ("Score fantacalcio", f"{summary.fantasy_score:.2f}"),
         ("Disponibilità", f"{summary.availability_index * 100:.0f}%"),
+    ]
+    
+    # Aggiungi squadre storiche se più stagioni
+    if len(summary.teams_by_season) > 1:
+        historical_teams = "; ".join(f"{season}: {team}" for season, team in sorted(summary.teams_by_season.items()))
+        profile.append(("Squadre storiche", historical_teams))
+    
+    profile.extend([
         ("Goal / 90", f"{summary.goals_per_90:.2f}"),
         ("Assist / 90", f"{summary.assists_per_90:.2f}"),
         ("Bonus / 90", f"{summary.goal_contributions_per_90:.2f}"),
@@ -1187,7 +1231,7 @@ def build_player_profile(summary: PlayerSummary) -> list[tuple[str, str]]:
         ("Rigori procurati / 90", f"{summary.penalties_won_per_90:.2f}"),
         ("Rigori concessi / 90", f"{summary.penalties_conceded_per_90:.2f}"),
         ("Autogol / 90", f"{summary.own_goals_per_90:.2f}"),
-    ]
+    ])
     
     # Aggiungi "Clean sheet / 90" solo per i portieri
     if summary.role == "POR":
@@ -1357,10 +1401,10 @@ def _fantasy_score_adjustment(current_score: float, players: list[PlayerSummary]
 def _rating_label(overall_rating: float) -> str:
     if overall_rating >= 85:
         return "Top assoluto"
-    if overall_rating >= 72:
+    if overall_rating >= 75:
         return "Prima fascia"
-    if overall_rating >= 58:
+    if overall_rating >= 65:
         return "Affidabile"
-    if overall_rating >= 45:
+    if overall_rating >= 55:
         return "Scommessa interessante"
     return "Seconda linea"
